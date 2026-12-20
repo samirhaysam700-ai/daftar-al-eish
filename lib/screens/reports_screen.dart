@@ -154,11 +154,31 @@ class _ReportsScreenState extends ConsumerState<ReportsScreen> {
                         ],
                       ),
                       const SizedBox(height: 10),
-                      StatCard(
-                        label: 'إجمالي المصاريف',
-                        value: AppFormat.money(report.totalExpenses, currency),
-                        icon: Icons.receipt_long_rounded,
-                        accent: AppColors.expense,
+                      Row(
+                        children: [
+                          Expanded(
+                            child: StatCard(
+                              label: 'إجمالي المصاريف',
+                              value: AppFormat.money(
+                                  report.totalExpenses, currency),
+                              icon: Icons.receipt_long_rounded,
+                              accent: AppColors.expense,
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: StatCard(
+                              label: 'المتبقي للموردين',
+                              value: AppFormat.money(
+                                ref.watch(totalSuppliersOwedProvider).value ?? 0,
+                                currency,
+                              ),
+                              subtitle: 'غاز/دقيق/مناديب',
+                              icon: Icons.local_shipping_rounded,
+                              accent: AppColors.debtColor(context),
+                            ),
+                          ),
+                        ],
                       ),
                       const SizedBox(height: 16),
 

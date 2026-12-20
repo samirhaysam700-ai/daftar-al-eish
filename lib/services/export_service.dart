@@ -455,6 +455,44 @@ class ExportService {
       ].map(_csvEscape).join(','));
     }
 
+    final suppliers = await db.getSuppliersWithBalances();
+    final supplierTxs = await db.getAllSupplierTransactions();
+
+    sb.writeln('');
+    sb.writeln('=== حسابات الموردين والمناديب ===');
+    sb.writeln('الاسم,التصنيف,الهاتف,إجمالي الحسابات/التوريد,إجمالي المدفوع,المتبقي له عندنا,ملاحظات');
+    for (final s in suppliers) {
+      sb.writeln([
+        s.supplier.name,
+        s.supplier.category,
+        s.supplier.phone ?? '',
+        s.totalPurchases,
+        s.totalPayments,
+        s.balance,
+        s.supplier.notes ?? '',
+      ].map(_csvEscape).join(','));
+    }
+
+    sb.writeln('');
+    sb.writeln('=== حركات الموردين والمناديب ===');
+    sb.writeln('التاريخ,المورد/المندوب,التصنيف,النوع,الكمية,الوحدة,سعر الوحدة,المبلغ,مسجل كمصروف,ملاحظات');
+    for (final t in supplierTxs) {
+      sb.writeln([
+        t.date,
+        t.supplierName ?? '',
+        t.supplierCategory ?? '',
+        t.type.labelAr,
+        t.quantity ?? '',
+        t.unit ?? '',
+        t.unitPrice ?? '',
+        t.amount,
+        t.type == SupplierTxType.purchase
+            ? (t.linkedExpense ? 'نعم' : 'لا')
+            : '-',
+        t.notes ?? '',
+      ].map(_csvEscape).join(','));
+    }
+
     final file = File(p.join(dir.path, 'daftar_al_eish_$stamp.csv'));
     await file.writeAsString(sb.toString(), flush: true);
 
@@ -462,6 +500,238 @@ class ExportService {
       ShareParams(
         files: [XFile(file.path)],
         title: 'تصدير بيانات دفتر العيش (Excel CSV)',
+      ),
+    );
+  }
+
+  // ==================== SUPPLIER STATEMENT (TEXT & PDF) ====================
+
+  static String buildSupplierStatementText(
+    SupplierStatementData st, {
+    required String bakeryName,
+    required String currency,
+    required String periodLabel,
+  }) {
+    final s = st.supplier;
+    final sb = StringBuffer();
+    sb.writeln('📒 $bakeryName — كشف حساب مورد / مندوب');
+    sb.writeln('━━━━━━━━━━━━━━');
+    sb.writeln('🏷️ الحساب: ${s.name} (${s.category})');
+    if ((s.phone ?? '').isNotEmpty) {
+      sb.writeln('📞 الهاتف: ${s.phone}');
+    }
+    sb.writeln('📅 الفترة: $periodLabel');
+    sb.writeln('━━━━━━━━━━━━━━');
+
+    if (st.transactions.isEmpty) {
+      sb.writeln('لا توجد حركات في هذه الفترة.');
+    } else {
+      for (final t in st.transactions) {
+        if (t.type == SupplierTxType.purchase) {
+          final qtyPart = (t.quantity != null && t.quantity! > 0)
+              ? ' (${t.quantity! % 1 == 0 ? t.quantity!.toInt() : t.quantity} ${t.unit ?? ''})'
+              : '';
+          sb.writeln(
+            '📦 ${AppFormat.shortDate(t.date)} | توريد/حساب$qtyPart = ${AppFormat.money(t.amount, currency)}',
+          );
+        } else {
+          sb.writeln(
+            '💵 ${AppFormat.shortDate(t.date)} | دفعة مسددة = ${AppFormat.money(t.amount, currency)}',
+          );
+        }
+        if ((t.notes ?? '').isNotEmpty) {
+          sb.writeln('   ↳ ${t.notes}');
+        }
+      }
+    }
+
+    sb.writeln('━━━━━━━━━━━━━━');
+    sb.writeln('إجمالي التوريد/الحسابات بالفترة: ${AppFormat.money(st.periodPurchases, currency)}');
+    sb.writeln('إجمالي المدفوع بالفترة: ${AppFormat.money(st.periodPayments, currency)}');
+    sb.writeln('📌 الرصيد الحالي: ${AppFormat.supplierBalanceText(st.overallBalance, currency)}');
+    return sb.toString();
+  }
+
+  static Future<void> shareSupplierStatementText(
+    SupplierStatementData st, {
+    required String bakeryName,
+    required String currency,
+    required String periodLabel,
+  }) async {
+    final text = buildSupplierStatementText(
+      st,
+      bakeryName: bakeryName,
+      currency: currency,
+      periodLabel: periodLabel,
+    );
+    await SharePlus.instance.share(
+      ShareParams(
+        text: text,
+        title: 'كشف حساب ${st.supplier.name}',
+      ),
+    );
+  }
+
+  static Future<void> shareSupplierStatementPdf(
+    SupplierStatementData st, {
+    required String bakeryName,
+    required String currency,
+    required String periodLabel,
+  }) async {
+    final regData = await rootBundle.load('assets/fonts/Cairo-Regular.ttf');
+    final boldData = await rootBundle.load('assets/fonts/Cairo-Bold.ttf');
+    final regularFont = pw.Font.ttf(regData);
+    final boldFont = pw.Font.ttf(boldData);
+
+    final pdf = pw.Document(
+      theme: pw.ThemeData.withFont(base: regularFont, bold: boldFont),
+    );
+
+    final s = st.supplier;
+    final brown = PdfColor.fromHex('#5D4037');
+    final goldBg = PdfColor.fromHex('#F6E6C4');
+    final borderCol = PdfColor.fromHex('#D9C9B2');
+    final debtCol = PdfColor.fromHex('#C62828');
+    final paidCol = PdfColor.fromHex('#2E7D32');
+
+    pdf.addPage(
+      pw.MultiPage(
+        pageFormat: PdfPageFormat.a4,
+        textDirection: pw.TextDirection.rtl,
+        margin: const pw.EdgeInsets.all(24),
+        build: (context) => [
+          pw.Container(
+            padding: const pw.EdgeInsets.all(14),
+            decoration: pw.BoxDecoration(
+              color: brown,
+              borderRadius: pw.BorderRadius.circular(10),
+            ),
+            child: pw.Row(
+              mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+              children: [
+                pw.Column(
+                  crossAxisAlignment: pw.CrossAxisAlignment.start,
+                  children: [
+                    pw.Text(
+                      bakeryName,
+                      style: pw.TextStyle(
+                        color: PdfColors.white,
+                        fontSize: 20,
+                        fontWeight: pw.FontWeight.bold,
+                      ),
+                    ),
+                    pw.SizedBox(height: 2),
+                    pw.Text(
+                      'كشف حساب مورد / مندوب (${s.category})',
+                      style: pw.TextStyle(color: goldBg, fontSize: 12),
+                    ),
+                  ],
+                ),
+                pw.Text(
+                  AppFormat.shortDate(AppFormat.todayStr()),
+                  style: const pw.TextStyle(color: PdfColors.white, fontSize: 11),
+                ),
+              ],
+            ),
+          ),
+          pw.SizedBox(height: 12),
+          pw.Container(
+            padding: const pw.EdgeInsets.all(12),
+            decoration: pw.BoxDecoration(
+              color: PdfColor.fromHex('#FBF7F0'),
+              border: pw.Border.all(color: borderCol),
+              borderRadius: pw.BorderRadius.circular(8),
+            ),
+            child: pw.Row(
+              mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
+              children: [
+                pw.Column(
+                  crossAxisAlignment: pw.CrossAxisAlignment.start,
+                  children: [
+                    pw.Text(
+                      s.name,
+                      style: pw.TextStyle(
+                        fontSize: 14,
+                        fontWeight: pw.FontWeight.bold,
+                      ),
+                    ),
+                    if ((s.phone ?? '').isNotEmpty)
+                      pw.Text('الهاتف: ${s.phone}', style: const pw.TextStyle(fontSize: 11)),
+                    pw.Text('الفترة: $periodLabel', style: const pw.TextStyle(fontSize: 11)),
+                  ],
+                ),
+                pw.Column(
+                  crossAxisAlignment: pw.CrossAxisAlignment.end,
+                  children: [
+                    pw.Text('الرصيد الحالي', style: const pw.TextStyle(fontSize: 10)),
+                    pw.Text(
+                      AppFormat.supplierBalanceText(st.overallBalance, currency),
+                      style: pw.TextStyle(
+                        fontSize: 14,
+                        fontWeight: pw.FontWeight.bold,
+                        color: st.overallBalance > 0.005 ? debtCol : paidCol,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          pw.SizedBox(height: 12),
+          pw.Row(
+            children: [
+              _pdfStatBox('إجمالي التوريد', AppFormat.money(st.periodPurchases, currency), goldBg, borderCol),
+              pw.SizedBox(width: 8),
+              _pdfStatBox('إجمالي المدفوع', AppFormat.money(st.periodPayments, currency), goldBg, borderCol),
+            ],
+          ),
+          pw.SizedBox(height: 14),
+          pw.TableHelper.fromTextArray(
+            headers: ['ملاحظات', 'المبلغ', 'التفاصيل', 'النوع', 'التاريخ'],
+            headerStyle: pw.TextStyle(
+              color: PdfColors.white,
+              fontWeight: pw.FontWeight.bold,
+              fontSize: 10,
+            ),
+            headerDecoration: pw.BoxDecoration(color: brown),
+            cellStyle: const pw.TextStyle(fontSize: 10),
+            cellAlignment: pw.Alignment.center,
+            border: pw.TableBorder.all(color: borderCol, width: 0.6),
+            oddRowDecoration: pw.BoxDecoration(color: PdfColor.fromHex('#FAF5EC')),
+            data: st.transactions.map((t) {
+              final details = (t.quantity != null && t.quantity! > 0)
+                  ? '${t.quantity! % 1 == 0 ? t.quantity!.toInt() : t.quantity} ${t.unit ?? ''}'.trim()
+                  : (t.type == SupplierTxType.payment ? 'دفعة نقدية' : '-');
+              return [
+                t.notes ?? '-',
+                AppFormat.money(t.amount, currency),
+                details,
+                t.type.labelAr,
+                AppFormat.shortDate(t.date),
+              ];
+            }).toList(),
+          ),
+          pw.SizedBox(height: 16),
+          pw.Center(
+            child: pw.Text(
+              'تم إنشاء هذا الكشف بواسطة تطبيق $bakeryName',
+              style: pw.TextStyle(fontSize: 9, color: PdfColors.grey700),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    final bytes = await pdf.save();
+    final dir = await getTemporaryDirectory();
+    final safeName = s.name.replaceAll(RegExp(r'[^\w\u0600-\u06FF]+'), '_');
+    final file = File(p.join(dir.path, 'supplier_$safeName.pdf'));
+    await file.writeAsBytes(bytes, flush: true);
+
+    await SharePlus.instance.share(
+      ShareParams(
+        files: [XFile(file.path)],
+        title: 'كشف حساب ${s.name}',
       ),
     );
   }

@@ -418,48 +418,32 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               ),
               const SizedBox(height: 16),
 
-              _SectionTitle('بيانات التجربة وإعادة الضبط'),
+              _SectionTitle('إدارة البيانات'),
               Card(
-                child: Column(
-                  children: [
-                    ListTile(
-                      leading: const Icon(Icons.auto_awesome_rounded),
-                      title: const Text('إضافة بيانات تجريبية'),
-                      subtitle:
-                          const Text('عملاء وعمليات ومصاريف وملاحظات للتجربة'),
-                      onTap: () async {
-                        await _runBusy(() async {
-                          await ref.read(dbProvider).seedSampleData();
-                          ref.read(dataVersionProvider.notifier).bump();
-                        }, 'تم إضافة البيانات التجريبية');
-                      },
-                    ),
-                    const Divider(height: 1),
-                    ListTile(
-                      leading: Icon(Icons.delete_forever_rounded,
-                          color: AppColors.debtColor(context)),
-                      title: Text(
-                        'مسح جميع البيانات',
-                        style: TextStyle(color: AppColors.debtColor(context)),
-                      ),
-                      subtitle: const Text('حذف كل العملاء والعمليات والمصاريف'),
-                      onTap: () async {
-                        final ok = await showConfirmDialog(
-                          context,
-                          title: 'مسح جميع البيانات',
-                          message:
-                              'تحذير: سيتم مسح كل البيانات نهائياً ولا يمكن التراجع إلا من نسخة احتياطية.',
-                          confirmLabel: 'مسح الكل',
-                          destructive: true,
-                        );
-                        if (!ok) return;
-                        await _runBusy(() async {
-                          await ref.read(dbProvider).clearAllData();
-                          ref.read(dataVersionProvider.notifier).bump();
-                        }, 'تم مسح جميع البيانات');
-                      },
-                    ),
-                  ],
+                child: ListTile(
+                  leading: Icon(Icons.delete_forever_rounded,
+                      color: AppColors.debtColor(context)),
+                  title: Text(
+                    'مسح جميع البيانات',
+                    style: TextStyle(color: AppColors.debtColor(context)),
+                  ),
+                  subtitle: const Text(
+                      'حذف كل العملاء والموردين والعمليات والمصاريف'),
+                  onTap: () async {
+                    final ok = await showConfirmDialog(
+                      context,
+                      title: 'مسح جميع البيانات',
+                      message:
+                          'تحذير: سيتم مسح كل البيانات نهائياً ولا يمكن التراجع إلا من نسخة احتياطية.',
+                      confirmLabel: 'مسح الكل',
+                      destructive: true,
+                    );
+                    if (!ok) return;
+                    await _runBusy(() async {
+                      await ref.read(dbProvider).clearAllData();
+                      ref.read(dataVersionProvider.notifier).bump();
+                    }, 'تم مسح جميع البيانات');
+                  },
                 ),
               ),
               const SizedBox(height: 20),

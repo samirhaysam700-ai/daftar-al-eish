@@ -25,12 +25,181 @@ enum EntryMode {
 class ExpenseCategories {
   static const List<String> all = [
     'دقيق',
+    'غاز',
     'وقود',
+    'مواد خام',
+    'مناديب',
     'عمال',
     'إيجار',
     'صيانة',
     'أخرى',
   ];
+}
+
+enum SupplierTxType {
+  purchase,
+  payment;
+
+  String get dbValue => name;
+
+  String get labelAr => this == SupplierTxType.purchase ? 'توريد / حساب' : 'دفعة مسددة';
+
+  static SupplierTxType fromDb(String? value) =>
+      value == 'payment' ? SupplierTxType.payment : SupplierTxType.purchase;
+}
+
+class Supplier {
+  final int? id;
+  final String name;
+  final String category;
+  final String? phone;
+  final String? notes;
+  final String createdAt;
+
+  const Supplier({
+    this.id,
+    required this.name,
+    required this.category,
+    this.phone,
+    this.notes,
+    required this.createdAt,
+  });
+
+  Supplier copyWith({
+    int? id,
+    String? name,
+    String? category,
+    String? phone,
+    String? notes,
+    String? createdAt,
+  }) {
+    return Supplier(
+      id: id ?? this.id,
+      name: name ?? this.name,
+      category: category ?? this.category,
+      phone: phone ?? this.phone,
+      notes: notes ?? this.notes,
+      createdAt: createdAt ?? this.createdAt,
+    );
+  }
+
+  Map<String, Object?> toMap() => {
+        if (id != null) 'id': id,
+        'name': name.trim(),
+        'category': category,
+        'phone': (phone ?? '').trim().isEmpty ? null : phone!.trim(),
+        'notes': (notes ?? '').trim().isEmpty ? null : notes!.trim(),
+        'created_at': createdAt,
+      };
+
+  factory Supplier.fromMap(Map<String, Object?> map) => Supplier(
+        id: map['id'] as int?,
+        name: (map['name'] as String?) ?? '',
+        category: (map['category'] as String?) ?? 'أخرى',
+        phone: map['phone'] as String?,
+        notes: map['notes'] as String?,
+        createdAt: (map['created_at'] as String?) ?? '',
+      );
+}
+
+class SupplierWithBalance {
+  final Supplier supplier;
+  final double totalPurchases;
+  final double totalPayments;
+  final int txCount;
+
+  const SupplierWithBalance({
+    required this.supplier,
+    required this.totalPurchases,
+    required this.totalPayments,
+    this.txCount = 0,
+  });
+
+  /// Positive = we owe the supplier/agent money ("له عندنا")
+  /// Zero = settled ("خالص")
+  /// Negative = we overpaid / credit with the supplier ("لنا عنده")
+  double get balance => roundMoney(totalPurchases - totalPayments);
+  bool get weOwe => balance > 0.005;
+  bool get hasCredit => balance < -0.005;
+}
+
+class SupplierTransaction {
+  final int? id;
+  final int supplierId;
+  final String? supplierName;
+  final String? supplierCategory;
+  final SupplierTxType type;
+  final double amount;
+  final double? quantity;
+  final String? unit;
+  final double? unitPrice;
+  final bool linkedExpense;
+  final String date; // YYYY-MM-DD
+  final String createdAt;
+  final String? notes;
+
+  const SupplierTransaction({
+    this.id,
+    required this.supplierId,
+    this.supplierName,
+    this.supplierCategory,
+    required this.type,
+    required this.amount,
+    this.quantity,
+    this.unit,
+    this.unitPrice,
+    this.linkedExpense = true,
+    required this.date,
+    required this.createdAt,
+    this.notes,
+  });
+
+  Map<String, Object?> toMap() => {
+        if (id != null) 'id': id,
+        'supplier_id': supplierId,
+        'type': type.dbValue,
+        'amount': roundMoney(amount),
+        'quantity': quantity,
+        'unit': (unit ?? '').trim().isEmpty ? null : unit!.trim(),
+        'unit_price': unitPrice == null ? null : roundMoney(unitPrice!),
+        'linked_expense': linkedExpense ? 1 : 0,
+        'date': date,
+        'created_at': createdAt,
+        'notes': (notes ?? '').trim().isEmpty ? null : notes!.trim(),
+      };
+
+  factory SupplierTransaction.fromMap(Map<String, Object?> map) =>
+      SupplierTransaction(
+        id: map['id'] as int?,
+        supplierId: map['supplier_id'] as int,
+        supplierName: map['supplier_name'] as String?,
+        supplierCategory: map['supplier_category'] as String?,
+        type: SupplierTxType.fromDb(map['type'] as String?),
+        amount: ((map['amount'] as num?) ?? 0).toDouble(),
+        quantity: (map['quantity'] as num?)?.toDouble(),
+        unit: map['unit'] as String?,
+        unitPrice: (map['unit_price'] as num?)?.toDouble(),
+        linkedExpense: ((map['linked_expense'] as int?) ?? 1) == 1,
+        date: (map['date'] as String?) ?? '',
+        createdAt: (map['created_at'] as String?) ?? '',
+        notes: map['notes'] as String?,
+      );
+}
+
+class SupplierStatementData {
+  final Supplier supplier;
+  final List<SupplierTransaction> transactions;
+  final double periodPurchases;
+  final double periodPayments;
+  final double overallBalance;
+
+  const SupplierStatementData({
+    required this.supplier,
+    required this.transactions,
+    required this.periodPurchases,
+    required this.periodPayments,
+    required this.overallBalance,
+  });
 }
 
 double roundMoney(double value) => (value * 100).roundToDouble() / 100;
@@ -263,6 +432,9 @@ class ExpenseRecord {
   final String date; // YYYY-MM-DD
   final String createdAt;
   final String? notes;
+  final int? supplierId;
+  final int? supplierTxId;
+  final String? supplierName;
 
   const ExpenseRecord({
     this.id,
@@ -271,6 +443,9 @@ class ExpenseRecord {
     required this.date,
     required this.createdAt,
     this.notes,
+    this.supplierId,
+    this.supplierTxId,
+    this.supplierName,
   });
 
   Map<String, Object?> toMap() => {
@@ -280,6 +455,8 @@ class ExpenseRecord {
         'date': date,
         'created_at': createdAt,
         'notes': (notes ?? '').trim().isEmpty ? null : notes!.trim(),
+        'supplier_id': supplierId,
+        'supplier_tx_id': supplierTxId,
       };
 
   factory ExpenseRecord.fromMap(Map<String, Object?> map) => ExpenseRecord(
@@ -289,6 +466,9 @@ class ExpenseRecord {
         date: (map['date'] as String?) ?? '',
         createdAt: (map['created_at'] as String?) ?? '',
         notes: map['notes'] as String?,
+        supplierId: map['supplier_id'] as int?,
+        supplierTxId: map['supplier_tx_id'] as int?,
+        supplierName: map['supplier_name'] as String?,
       );
 }
 

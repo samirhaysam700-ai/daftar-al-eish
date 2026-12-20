@@ -220,3 +220,49 @@ final customerStatementProvider =
         toDate: q.toDate,
       );
 });
+
+final suppliersProvider =
+    FutureProvider.family<List<SupplierWithBalance>, String>((ref, category) {
+  ref.watch(dataVersionProvider);
+  return ref.read(dbProvider).getSuppliersWithBalances(category: category);
+});
+
+final totalSuppliersOwedProvider = FutureProvider<double>((ref) {
+  ref.watch(dataVersionProvider);
+  return ref.read(dbProvider).getTotalSuppliersOwed();
+});
+
+class SupplierStatementQuery {
+  final int supplierId;
+  final String? fromDate;
+  final String? toDate;
+
+  const SupplierStatementQuery({
+    required this.supplierId,
+    this.fromDate,
+    this.toDate,
+  });
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SupplierStatementQuery &&
+          runtimeType == other.runtimeType &&
+          supplierId == other.supplierId &&
+          fromDate == other.fromDate &&
+          toDate == other.toDate;
+
+  @override
+  int get hashCode => Object.hash(supplierId, fromDate, toDate);
+}
+
+final supplierStatementProvider =
+    FutureProvider.family<SupplierStatementData?, SupplierStatementQuery>(
+        (ref, q) {
+  ref.watch(dataVersionProvider);
+  return ref.read(dbProvider).getSupplierStatement(
+        q.supplierId,
+        fromDate: q.fromDate,
+        toDate: q.toDate,
+      );
+});

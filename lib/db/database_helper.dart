@@ -8,7 +8,7 @@ import '../utils/formatters.dart';
 
 class DatabaseHelper {
   static const String dbFileName = 'daftar_al_eish.db';
-  static const int _dbVersion = 1;
+  static const int _dbVersion = 2;
 
   DatabaseHelper._();
   static final DatabaseHelper instance = DatabaseHelper._();
@@ -35,7 +35,58 @@ class DatabaseHelper {
         await db.execute('PRAGMA foreign_keys = ON');
       },
       onCreate: _onCreate,
+      onUpgrade: (db, oldVersion, newVersion) async {
+        if (oldVersion < 2) {
+          await _ensureV2Schema(db);
+        }
+      },
     );
+  }
+
+  Future<void> _ensureV2Schema(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS suppliers (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        category TEXT NOT NULL,
+        phone TEXT,
+        notes TEXT,
+        created_at TEXT NOT NULL
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS supplier_transactions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        supplier_id INTEGER NOT NULL,
+        type TEXT NOT NULL,
+        amount REAL NOT NULL,
+        quantity REAL,
+        unit TEXT,
+        unit_price REAL,
+        linked_expense INTEGER NOT NULL DEFAULT 1,
+        date TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        notes TEXT,
+        FOREIGN KEY (supplier_id) REFERENCES suppliers(id) ON DELETE CASCADE
+      )
+    ''');
+
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_supplier_tx_supplier ON supplier_transactions(supplier_id)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_supplier_tx_date ON supplier_transactions(date)',
+    );
+
+    final cols = await db.rawQuery('PRAGMA table_info(expenses)');
+    final colNames = cols.map((e) => e['name'] as String).toSet();
+    if (!colNames.contains('supplier_id')) {
+      await db.execute('ALTER TABLE expenses ADD COLUMN supplier_id INTEGER');
+    }
+    if (!colNames.contains('supplier_tx_id')) {
+      await db.execute('ALTER TABLE expenses ADD COLUMN supplier_tx_id INTEGER');
+    }
   }
 
   Future<void> closeDatabase() async {
@@ -70,7 +121,7 @@ class DatabaseHelper {
     await src.copy(targetPath);
     _db = await _open();
 
-    // Verify required tables exist
+    // Verify required core tables exist (supports restoring older v1 backups too)
     final db = await database;
     final tables = await db.rawQuery(
       "SELECT name FROM sqlite_master WHERE type='table'",
@@ -81,6 +132,7 @@ class DatabaseHelper {
         throw Exception('قاعدة البيانات المختارة لا تخص تطبيق دفتر العيش');
       }
     }
+    await _ensureV2Schema(db);
   }
 
   Future<void> _onCreate(Database db, int version) async {
@@ -135,7 +187,9 @@ class DatabaseHelper {
         amount REAL NOT NULL,
         date TEXT NOT NULL,
         created_at TEXT NOT NULL,
-        notes TEXT
+        notes TEXT,
+        supplier_id INTEGER,
+        supplier_tx_id INTEGER
       )
     ''');
 
@@ -155,6 +209,8 @@ class DatabaseHelper {
     await db.execute('CREATE INDEX idx_payments_date ON payments(date)');
     await db.execute('CREATE INDEX idx_payments_customer ON payments(customer_id)');
     await db.execute('CREATE INDEX idx_expenses_date ON expenses(date)');
+
+    await _ensureV2Schema(db);
   }
 
   // ==================== CUSTOMERS ====================
@@ -498,14 +554,250 @@ class DatabaseHelper {
   Future<List<ExpenseRecord>> getAllExpenses({String? category}) async {
     final db = await database;
     final rows = category == null || category == 'الكل'
-        ? await db.query('expenses', orderBy: 'date DESC, created_at DESC, id DESC')
-        : await db.query(
-            'expenses',
-            where: 'category = ?',
-            whereArgs: [category],
-            orderBy: 'date DESC, created_at DESC, id DESC',
-          );
+        ? await db.rawQuery('''
+            SELECT e.*, s.name AS supplier_name
+            FROM expenses e
+            LEFT JOIN suppliers s ON s.id = e.supplier_id
+            ORDER BY e.date DESC, e.created_at DESC, e.id DESC
+          ''')
+        : await db.rawQuery('''
+            SELECT e.*, s.name AS supplier_name
+            FROM expenses e
+            LEFT JOIN suppliers s ON s.id = e.supplier_id
+            WHERE e.category = ?
+            ORDER BY e.date DESC, e.created_at DESC, e.id DESC
+          ''', [category]);
     return rows.map(ExpenseRecord.fromMap).toList();
+  }
+
+  // ==================== SUPPLIERS & AGENTS ====================
+
+  Future<int> insertSupplier(Supplier supplier) async {
+    final db = await database;
+    return db.insert('suppliers', supplier.toMap());
+  }
+
+  Future<int> updateSupplier(Supplier supplier) async {
+    final db = await database;
+    return db.update(
+      'suppliers',
+      supplier.toMap(),
+      where: 'id = ?',
+      whereArgs: [supplier.id],
+    );
+  }
+
+  Future<void> deleteSupplier(int id) async {
+    final db = await database;
+    await db.transaction((txn) async {
+      await txn.delete('expenses', where: 'supplier_id = ?', whereArgs: [id]);
+      await txn.delete('suppliers', where: 'id = ?', whereArgs: [id]);
+    });
+  }
+
+  Future<Supplier?> getSupplierById(int id) async {
+    final db = await database;
+    final rows = await db.query('suppliers', where: 'id = ?', whereArgs: [id]);
+    if (rows.isEmpty) return null;
+    return Supplier.fromMap(rows.first);
+  }
+
+  Future<List<SupplierWithBalance>> getSuppliersWithBalances({
+    String? category,
+  }) async {
+    final db = await database;
+    final hasFilter = category != null && category != 'الكل';
+    final rows = await db.rawQuery('''
+      SELECT
+        s.*,
+        COALESCE(t.total_purchases, 0) AS total_purchases,
+        COALESCE(t.total_payments, 0) AS total_payments,
+        COALESCE(t.tx_count, 0) AS tx_count
+      FROM suppliers s
+      LEFT JOIN (
+        SELECT
+          supplier_id,
+          SUM(CASE WHEN type = 'purchase' THEN amount ELSE 0 END) AS total_purchases,
+          SUM(CASE WHEN type = 'payment' THEN amount ELSE 0 END) AS total_payments,
+          COUNT(*) AS tx_count
+        FROM supplier_transactions
+        GROUP BY supplier_id
+      ) t ON t.supplier_id = s.id
+      ${hasFilter ? 'WHERE s.category = ?' : ''}
+      ORDER BY s.name COLLATE NOCASE ASC
+    ''', hasFilter ? [category] : null);
+
+    return rows
+        .map((r) => SupplierWithBalance(
+              supplier: Supplier.fromMap(r),
+              totalPurchases: (r['total_purchases'] as num?)?.toDouble() ?? 0,
+              totalPayments: (r['total_payments'] as num?)?.toDouble() ?? 0,
+              txCount: (r['tx_count'] as num?)?.toInt() ?? 0,
+            ))
+        .toList();
+  }
+
+  Future<double> getSupplierBalance(int supplierId) async {
+    final db = await database;
+    final res = await db.rawQuery('''
+      SELECT
+        COALESCE(SUM(CASE WHEN type = 'purchase' THEN amount ELSE 0 END), 0) AS p,
+        COALESCE(SUM(CASE WHEN type = 'payment' THEN amount ELSE 0 END), 0) AS pay
+      FROM supplier_transactions
+      WHERE supplier_id = ?
+    ''', [supplierId]);
+    final p = (res.first['p'] as num?)?.toDouble() ?? 0;
+    final pay = (res.first['pay'] as num?)?.toDouble() ?? 0;
+    return roundMoney(p - pay);
+  }
+
+  Future<double> getTotalSuppliersOwed() async {
+    final list = await getSuppliersWithBalances();
+    double sum = 0;
+    for (final s in list) {
+      if (s.weOwe) sum += s.balance;
+    }
+    return roundMoney(sum);
+  }
+
+  Future<int> insertSupplierTransaction(
+    SupplierTransaction tx, {
+    required String supplierCategory,
+    required String supplierName,
+  }) async {
+    final db = await database;
+    return db.transaction((txn) async {
+      final txId = await txn.insert('supplier_transactions', tx.toMap());
+      if (tx.type == SupplierTxType.purchase && tx.linkedExpense) {
+        final noteParts = <String>[
+          supplierName,
+          if (tx.quantity != null && tx.quantity! > 0)
+            '${tx.quantity! % 1 == 0 ? tx.quantity!.toInt() : tx.quantity} ${tx.unit ?? ''}'.trim(),
+          if ((tx.notes ?? '').trim().isNotEmpty) tx.notes!.trim(),
+        ];
+        await txn.insert('expenses', {
+          'category': supplierCategory,
+          'amount': roundMoney(tx.amount),
+          'date': tx.date,
+          'created_at': tx.createdAt,
+          'notes': noteParts.join(' • '),
+          'supplier_id': tx.supplierId,
+          'supplier_tx_id': txId,
+        });
+      }
+      return txId;
+    });
+  }
+
+  Future<void> updateSupplierTransaction(
+    SupplierTransaction tx, {
+    required String supplierCategory,
+    required String supplierName,
+  }) async {
+    final db = await database;
+    await db.transaction((txn) async {
+      await txn.update(
+        'supplier_transactions',
+        tx.toMap(),
+        where: 'id = ?',
+        whereArgs: [tx.id],
+      );
+      await txn.delete(
+        'expenses',
+        where: 'supplier_tx_id = ?',
+        whereArgs: [tx.id],
+      );
+      if (tx.type == SupplierTxType.purchase && tx.linkedExpense) {
+        final noteParts = <String>[
+          supplierName,
+          if (tx.quantity != null && tx.quantity! > 0)
+            '${tx.quantity! % 1 == 0 ? tx.quantity!.toInt() : tx.quantity} ${tx.unit ?? ''}'.trim(),
+          if ((tx.notes ?? '').trim().isNotEmpty) tx.notes!.trim(),
+        ];
+        await txn.insert('expenses', {
+          'category': supplierCategory,
+          'amount': roundMoney(tx.amount),
+          'date': tx.date,
+          'created_at': tx.createdAt,
+          'notes': noteParts.join(' • '),
+          'supplier_id': tx.supplierId,
+          'supplier_tx_id': tx.id,
+        });
+      }
+    });
+  }
+
+  Future<void> deleteSupplierTransaction(int txId) async {
+    final db = await database;
+    await db.transaction((txn) async {
+      await txn.delete(
+        'expenses',
+        where: 'supplier_tx_id = ?',
+        whereArgs: [txId],
+      );
+      await txn.delete(
+        'supplier_transactions',
+        where: 'id = ?',
+        whereArgs: [txId],
+      );
+    });
+  }
+
+  Future<SupplierStatementData?> getSupplierStatement(
+    int supplierId, {
+    String? fromDate,
+    String? toDate,
+  }) async {
+    final supplier = await getSupplierById(supplierId);
+    if (supplier == null) return null;
+
+    final db = await database;
+    final whereParts = <String>['supplier_id = ?'];
+    final args = <Object?>[supplierId];
+    if (fromDate != null) {
+      whereParts.add('date >= ?');
+      args.add(fromDate);
+    }
+    if (toDate != null) {
+      whereParts.add('date <= ?');
+      args.add(toDate);
+    }
+
+    final rows = await db.query(
+      'supplier_transactions',
+      where: whereParts.join(' AND '),
+      whereArgs: args,
+      orderBy: 'date DESC, created_at DESC, id DESC',
+    );
+    final txs = rows.map(SupplierTransaction.fromMap).toList();
+    double purchases = 0;
+    double payments = 0;
+    for (final t in txs) {
+      if (t.type == SupplierTxType.purchase) {
+        purchases += t.amount;
+      } else {
+        payments += t.amount;
+      }
+    }
+    final overall = await getSupplierBalance(supplierId);
+    return SupplierStatementData(
+      supplier: supplier,
+      transactions: txs,
+      periodPurchases: roundMoney(purchases),
+      periodPayments: roundMoney(payments),
+      overallBalance: overall,
+    );
+  }
+
+  Future<List<SupplierTransaction>> getAllSupplierTransactions() async {
+    final db = await database;
+    final rows = await db.rawQuery('''
+      SELECT t.*, s.name AS supplier_name, s.category AS supplier_category
+      FROM supplier_transactions t
+      JOIN suppliers s ON s.id = t.supplier_id
+      ORDER BY t.date DESC, t.id DESC
+    ''');
+    return rows.map(SupplierTransaction.fromMap).toList();
   }
 
   Future<double> getExpensesSum(String fromDate, String toDate) async {
@@ -698,13 +990,7 @@ class DatabaseHelper {
     );
   }
 
-  // ==================== SAMPLE DATA & CLEAR ====================
-
-  Future<bool> hasAnyData() async {
-    final db = await database;
-    final res = await db.rawQuery('SELECT COUNT(*) AS c FROM customers');
-    return ((res.first['c'] as num?)?.toInt() ?? 0) > 0;
-  }
+  // ==================== CLEAR ALL DATA ====================
 
   Future<void> clearAllData() async {
     final db = await database;
@@ -712,182 +998,10 @@ class DatabaseHelper {
       await txn.delete('withdrawals');
       await txn.delete('payments');
       await txn.delete('expenses');
+      await txn.delete('supplier_transactions');
+      await txn.delete('suppliers');
       await txn.delete('notes');
       await txn.delete('customers');
-    });
-  }
-
-  Future<void> seedSampleData() async {
-    final db = await database;
-    final now = DateTime.now();
-    String daysAgo(int d) =>
-        AppFormat.toDbDate(DateTime(now.year, now.month, now.day).subtract(Duration(days: d)));
-    final isoNow = now.toIso8601String();
-
-    await db.transaction((txn) async {
-      final c1 = await txn.insert('customers', Customer(
-        name: 'أبو محمد - بقالة الأمانة',
-        phone: '01012345678',
-        notes: 'بيستلم بدري الساعة 6 صباحاً',
-        loavesPerBundle: 5,
-        pricingMode: PricingMode.bundle,
-        unitPrice: 12.5,
-        createdAt: isoNow,
-      ).toMap());
-
-      final c2 = await txn.insert('customers', Customer(
-        name: 'سوبر ماركت النور',
-        phone: '01198765432',
-        notes: 'حساب أسبوعي كل خميس',
-        loavesPerBundle: 10,
-        pricingMode: PricingMode.bundle,
-        unitPrice: 24,
-        createdAt: isoNow,
-      ).toMap());
-
-      final c3 = await txn.insert('customers', Customer(
-        name: 'محل الحاج سعيد',
-        phone: '01234567890',
-        loavesPerBundle: 5,
-        pricingMode: PricingMode.loaf,
-        unitPrice: 2.5,
-        createdAt: isoNow,
-      ).toMap());
-
-      final c4 = await txn.insert('customers', Customer(
-        name: 'مطعم الفول والطعمية',
-        phone: '01555512345',
-        loavesPerBundle: 10,
-        pricingMode: PricingMode.loaf,
-        unitPrice: 2.25,
-        createdAt: isoNow,
-      ).toMap());
-
-      Future<void> addW(
-        int cid,
-        int ago,
-        EntryMode mode,
-        int qty,
-        int perBundle,
-        PricingMode pMode,
-        double price, {
-        bool override = false,
-        String? note,
-      }) async {
-        final calc = WithdrawalCalc.compute(
-          entryMode: mode,
-          quantity: qty,
-          loavesPerBundle: perBundle,
-          pricingMode: pMode,
-          unitPrice: price,
-        );
-        await txn.insert('withdrawals', Withdrawal(
-          customerId: cid,
-          date: daysAgo(ago),
-          createdAt: now.subtract(Duration(days: ago, minutes: qty)).toIso8601String(),
-          entryMode: mode,
-          quantity: qty,
-          loavesPerBundleSnapshot: perBundle,
-          totalLoaves: calc.totalLoaves,
-          pricingModeSnapshot: pMode,
-          unitPriceSnapshot: price,
-          isPriceOverride: override,
-          totalAmount: calc.totalAmount,
-          notes: note,
-        ).toMap());
-      }
-
-      // Withdrawals over last 6 days
-      await addW(c1, 0, EntryMode.bundle, 12, 5, PricingMode.bundle, 12.5, note: 'دفعة الصبح');
-      await addW(c1, 0, EntryMode.bundle, 6, 5, PricingMode.bundle, 12.5, note: 'دفعة العصر');
-      await addW(c2, 0, EntryMode.bundle, 15, 10, PricingMode.bundle, 24);
-      await addW(c3, 0, EntryMode.loaf, 40, 5, PricingMode.loaf, 2.5);
-      await addW(c4, 0, EntryMode.loaf, 120, 10, PricingMode.loaf, 2.0, override: true, note: 'سعر خاص للكمية');
-
-      await addW(c1, 1, EntryMode.bundle, 14, 5, PricingMode.bundle, 12.5);
-      await addW(c2, 1, EntryMode.bundle, 12, 10, PricingMode.bundle, 24);
-      await addW(c4, 1, EntryMode.loaf, 100, 10, PricingMode.loaf, 2.25);
-
-      await addW(c1, 2, EntryMode.bundle, 10, 5, PricingMode.bundle, 12.5);
-      await addW(c3, 2, EntryMode.loaf, 50, 5, PricingMode.loaf, 2.5);
-      await addW(c2, 3, EntryMode.bundle, 18, 10, PricingMode.bundle, 24);
-      await addW(c4, 4, EntryMode.loaf, 80, 10, PricingMode.loaf, 2.25);
-      await addW(c1, 5, EntryMode.bundle, 15, 5, PricingMode.bundle, 12.5);
-
-      // Payments
-      await txn.insert('payments', PaymentRecord(
-        customerId: c1,
-        amount: 400,
-        date: daysAgo(0),
-        createdAt: isoNow,
-        notes: 'تحصيل نقدي',
-      ).toMap());
-      await txn.insert('payments', PaymentRecord(
-        customerId: c2,
-        amount: 600,
-        date: daysAgo(1),
-        createdAt: isoNow,
-        notes: 'دفعة من الحساب',
-      ).toMap());
-      await txn.insert('payments', PaymentRecord(
-        customerId: c3,
-        amount: 225,
-        date: daysAgo(0),
-        createdAt: isoNow,
-        notes: 'تقفيل كامل',
-      ).toMap());
-      await txn.insert('payments', PaymentRecord(
-        customerId: c4,
-        amount: 500,
-        date: daysAgo(2),
-        createdAt: isoNow,
-      ).toMap());
-
-      // Expenses
-      await txn.insert('expenses', ExpenseRecord(
-        category: 'دقيق',
-        amount: 950,
-        date: daysAgo(0),
-        createdAt: isoNow,
-        notes: 'شكارتين دقيق فاخر',
-      ).toMap());
-      await txn.insert('expenses', ExpenseRecord(
-        category: 'وقود',
-        amount: 180,
-        date: daysAgo(0),
-        createdAt: isoNow,
-        notes: 'أنبوبة غاز + بنزين للتوصيل',
-      ).toMap());
-      await txn.insert('expenses', ExpenseRecord(
-        category: 'عمال',
-        amount: 350,
-        date: daysAgo(1),
-        createdAt: isoNow,
-        notes: 'يومية العمال',
-      ).toMap());
-      await txn.insert('expenses', ExpenseRecord(
-        category: 'صيانة',
-        amount: 120,
-        date: daysAgo(3),
-        createdAt: isoNow,
-        notes: 'تغيير جلدة الفرن',
-      ).toMap());
-
-      // Notes
-      await txn.insert('notes', NoteItem(
-        title: 'ميعاد استلام الدقيق',
-        content: 'المورد هيجيب 5 شكاير دقيق يوم الأحد الساعة 8 صباحاً. اتأكد من الفاتورة.',
-        isPinned: true,
-        createdAt: isoNow,
-        updatedAt: isoNow,
-      ).toMap());
-      await txn.insert('notes', NoteItem(
-        title: 'أرقام مهمة',
-        content: 'فني الفرن: 01000011122\nتاجر الأكياس: 01200033344',
-        isPinned: false,
-        createdAt: isoNow,
-        updatedAt: isoNow,
-      ).toMap());
     });
   }
 }

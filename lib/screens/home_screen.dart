@@ -18,6 +18,7 @@ class HomeScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final settings = ref.watch(settingsProvider);
     final dashboardAsync = ref.watch(todayDashboardProvider);
+    final suppliersOwed = ref.watch(totalSuppliersOwedProvider).value ?? 0;
     final theme = Theme.of(context);
     final currency = settings.currency;
 
@@ -115,6 +116,34 @@ class HomeScreen extends ConsumerWidget {
                   ),
                 ],
               ),
+              if (suppliersOwed > 0.005 || data.todayExpenses > 0.005) ...[
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    if (data.todayExpenses > 0.005)
+                      Expanded(
+                        child: StatCard(
+                          label: 'مصاريف النهاردة',
+                          value: AppFormat.money(data.todayExpenses, currency),
+                          icon: Icons.receipt_long_rounded,
+                          accent: AppColors.expense,
+                        ),
+                      ),
+                    if (data.todayExpenses > 0.005 && suppliersOwed > 0.005)
+                      const SizedBox(width: 10),
+                    if (suppliersOwed > 0.005)
+                      Expanded(
+                        child: StatCard(
+                          label: 'للموردين والمناديب',
+                          value: AppFormat.money(suppliersOwed, currency),
+                          subtitle: 'متبقي علينا',
+                          icon: Icons.local_shipping_rounded,
+                          accent: AppColors.expense,
+                        ),
+                      ),
+                  ],
+                ),
+              ],
               const SizedBox(height: 16),
 
               // Big One-Handed Action Buttons
@@ -203,35 +232,11 @@ class HomeScreen extends ConsumerWidget {
                         ),
                         const SizedBox(height: 4),
                         Text(
-                          'ابدأ بتسجيل أول سحب، أو حمّل بيانات تجريبية لتجربة التطبيق.',
+                          'ابدأ بتسجيل أول سحب أو دفعة لعملائك.',
                           textAlign: TextAlign.center,
                           style: theme.textTheme.bodySmall?.copyWith(
                             color: theme.colorScheme.onSurfaceVariant,
                           ),
-                        ),
-                        const SizedBox(height: 14),
-                        FutureBuilder<bool>(
-                          future: ref.read(dbProvider).hasAnyData(),
-                          builder: (ctx, snap) {
-                            if (snap.data != false) {
-                              return const SizedBox.shrink();
-                            }
-                            return OutlinedButton.icon(
-                              onPressed: () async {
-                                await ref.read(dbProvider).seedSampleData();
-                                ref.read(dataVersionProvider.notifier).bump();
-                                if (context.mounted) {
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    const SnackBar(
-                                      content: Text('تم تحميل بيانات تجريبية بنجاح'),
-                                    ),
-                                  );
-                                }
-                              },
-                              icon: const Icon(Icons.auto_awesome_rounded),
-                              label: const Text('تحميل بيانات تجريبية'),
-                            );
-                          },
                         ),
                       ],
                     ),

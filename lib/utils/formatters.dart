@@ -124,4 +124,14 @@ class AppFormat {
     }
     return 'خالص';
   }
+
+  static String supplierBalanceText(double balance, String currency) {
+    if (balance > 0.005) {
+      return 'له عندنا ${money(balance, currency)}';
+    }
+    if (balance < -0.005) {
+      return 'لنا عنده ${money(balance.abs(), currency)}';
+    }
+    return 'خالص';
+  }
 }
