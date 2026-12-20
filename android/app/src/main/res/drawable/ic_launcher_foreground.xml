@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Golden flatbread / ledger loaf icon -->
+    <path
+        android:fillColor="#F5C76B"
+        android:pathData="M24,60 C24,42 36,30 54,30 C72,30 84,42 84,60 C84,65 80,68 75,68 L33,68 C28,68 24,65 24,60 Z" />
+    <!-- Warm crust shading -->
+    <path
+        android:fillColor="#D4A039"
+        android:pathData="M26,61 C26,65 29,68 33,68 L75,68 C79,68 82,65 82,61 L82,58 L26,58 Z" />
+    <!-- Score marks on the bread -->
+    <path
+        android:strokeColor="#6D4C41"
+        android:strokeWidth="3.5"
+        android:strokeLineCap="round"
+        android:pathData="M42,38 L37,51 M54,35 L52,51 M66,38 L69,51" />
+    <!-- Ledger notebook base below the loaf -->
+    <path
+        android:fillColor="#FFF8E8"
+        android:pathData="M28,72 L80,72 C82,72 84,74 84,76 L84,79 C84,81 82,83 80,83 L28,83 C26,83 24,81 24,79 L24,76 C24,74 26,72 28,72 Z" />
+    <path
+        android:fillColor="#D4A039"
+        android:pathData="M34,76 L74,76 L74,79 L34,79 Z" />
+</vector>
