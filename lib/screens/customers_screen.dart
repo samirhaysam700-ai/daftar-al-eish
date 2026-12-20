@@ -3,9 +3,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/models.dart';
 import '../providers/app_providers.dart';
+import '../services/whatsapp_service.dart';
 import '../utils/formatters.dart';
 import '../utils/theme.dart';
 import '../widgets/common_widgets.dart';
+import '../widgets/receipt_card.dart';
 import 'customer_form_sheet.dart';
 import 'customer_statement_screen.dart';
 import 'payment_screen.dart';
@@ -28,6 +30,39 @@ class _CustomersScreenState extends ConsumerState<CustomersScreen> {
   void dispose() {
     _searchCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _sendQuickWhatsAppReceipt(CustomerWithBalance item) async {
+    final c = item.customer;
+    String? phone = (c.phone ?? '').trim();
+    if (phone.isEmpty) {
+      final entered = await promptPhoneForWhatsApp(
+        context,
+        title: 'إضافة رقم واتساب لـ ${c.name}',
+      );
+      if (entered == null || entered.trim().isEmpty) return;
+      phone = entered.trim();
+      await ref.read(dbProvider).updateCustomer(c.copyWith(phone: phone));
+      ref.read(dataVersionProvider.notifier).bump();
+    }
+    final st = await ref.read(dbProvider).getCustomerStatement(c.id!);
+    if (st == null || !mounted) return;
+    final settings = ref.read(settingsProvider);
+    final msg = WhatsAppService.buildCustomerReceipt(
+      st: st,
+      bakeryName: settings.bakeryName,
+      currency: settings.currency,
+      periodLabel: 'كل الفترات',
+    );
+    try {
+      await WhatsAppService.openChat(phone: phone, message: msg);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('تعذّر فتح واتساب: $e')),
+        );
+      }
+    }
   }
 
   Future<void> _deleteCustomer(CustomerWithBalance item) async {
@@ -243,6 +278,17 @@ class _CustomersScreenState extends ConsumerState<CustomersScreen> {
                                   ),
                                   Row(
                                     children: [
+                                      IconButton.filledTonal(
+                                        tooltip: 'إرسال الإيصال على واتساب',
+                                        onPressed: () =>
+                                            _sendQuickWhatsAppReceipt(item),
+                                        icon: const Icon(
+                                          Icons.chat_rounded,
+                                          size: 19,
+                                          color: Color(0xFF1B8A4E),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 6),
                                       IconButton.filledTonal(
                                         tooltip: 'تسجيل سحب',
                                         onPressed: () => Navigator.push(

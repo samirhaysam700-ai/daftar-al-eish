@@ -4,9 +4,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/models.dart';
 import '../providers/app_providers.dart';
 import '../services/export_service.dart';
+import '../services/whatsapp_service.dart';
 import '../utils/formatters.dart';
 import '../utils/theme.dart';
 import '../widgets/common_widgets.dart';
+import '../widgets/receipt_card.dart';
 import 'customer_form_sheet.dart';
 import 'payment_screen.dart';
 import 'withdrawal_screen.dart';
@@ -88,6 +90,132 @@ class _CustomerStatementScreenState
     }
   }
 
+  Future<String?> _ensureCustomerPhone(Customer c) async {
+    final existing = (c.phone ?? '').trim();
+    if (existing.isNotEmpty) return existing;
+    final entered = await promptPhoneForWhatsApp(
+      context,
+      title: 'إضافة رقم واتساب لـ ${c.name}',
+    );
+    if (entered == null || entered.trim().isEmpty) return null;
+    final updated = c.copyWith(phone: entered.trim());
+    await ref.read(dbProvider).updateCustomer(updated);
+    ref.read(dataVersionProvider.notifier).bump();
+    return entered.trim();
+  }
+
+  Future<void> _sendTextToWhatsApp(
+    CustomerStatementData st,
+    String periodLabel,
+  ) async {
+    final phone = await _ensureCustomerPhone(st.customer);
+    if (phone == null) return;
+    final settings = ref.read(settingsProvider);
+    final msg = WhatsAppService.buildCustomerReceipt(
+      st: st,
+      bakeryName: settings.bakeryName,
+      currency: settings.currency,
+      periodLabel: periodLabel,
+    );
+    await _runShare(() => WhatsAppService.openChat(phone: phone, message: msg));
+  }
+
+  Future<void> _sendImageToWhatsApp(
+    CustomerStatementData st,
+    String periodLabel,
+  ) async {
+    final phone = await _ensureCustomerPhone(st.customer);
+    if (phone == null) return;
+    final settings = ref.read(settingsProvider);
+    await _runShare(() async {
+      // Allow a frame so the off-screen receipt card is freshly laid out
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      final file = await ExportService.captureWidgetToPngFile(
+        _receiptKey,
+        fileName: 'receipt_customer_${st.customer.id}',
+      );
+      final caption =
+          'إيصال حساب ${st.customer.name} — ${AppFormat.balanceText(st.overallBalance, settings.currency)}';
+      final ok = await WhatsAppService.shareFileToChat(
+        phone: phone,
+        filePath: file.path,
+        mimeType: 'image/png',
+        caption: caption,
+      );
+      if (!ok) {
+        await ExportService.shareWidgetAsImage(
+          _receiptKey,
+          fileName: 'receipt_customer_${st.customer.id}',
+          title: 'إيصال حساب ${st.customer.name}',
+        );
+      }
+    });
+  }
+
+  Future<void> _showReceiptPreview(
+    CustomerStatementData st,
+    String periodLabel,
+  ) async {
+    final settings = ref.read(settingsProvider);
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => Dialog(
+        insetPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 24),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        clipBehavior: Clip.antiAlias,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              CustomerReceiptCard(
+                st: st,
+                bakeryName: settings.bakeryName,
+                currency: settings.currency,
+                periodLabel: periodLabel,
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: const Color(0xFF1B8A4E),
+                          foregroundColor: Colors.white,
+                          minimumSize: const Size.fromHeight(46),
+                        ),
+                        onPressed: () {
+                          Navigator.pop(ctx);
+                          _sendImageToWhatsApp(st, periodLabel);
+                        },
+                        icon: const Icon(Icons.image_rounded, size: 18),
+                        label: const Text('صورة واتساب'),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          minimumSize: const Size.fromHeight(46),
+                        ),
+                        onPressed: () {
+                          Navigator.pop(ctx);
+                          _sendTextToWhatsApp(st, periodLabel);
+                        },
+                        icon: const Icon(Icons.chat_rounded, size: 18),
+                        label: const Text('رسالة واتساب'),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Future<void> _showShareSheet(CustomerStatementData st, String periodLabel) async {
     final settings = ref.read(settingsProvider);
     await showModalBottomSheet<void>(
@@ -111,25 +239,51 @@ class _CustomerStatementScreenState
               ),
               const SizedBox(height: 12),
               const Text(
-                'مشاركة كشف الحساب',
+                'مشاركة إيصال كشف الحساب',
                 style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
               ),
               const SizedBox(height: 10),
               ListTile(
                 leading: const CircleAvatar(
+                  backgroundColor: Color(0xFF1B8A4E),
+                  foregroundColor: Colors.white,
                   child: Icon(Icons.chat_rounded),
                 ),
-                title: const Text('مشاركة كنص (واتساب)',
+                title: const Text('إرسال الإيصال لواتساب العميل (نص)',
                     style: TextStyle(fontWeight: FontWeight.w700)),
-                subtitle: const Text('ملخص مرتب وجاهز للإرسال فوراً'),
-                onTap: () async {
+                subtitle: Text(
+                  (st.customer.phone ?? '').isNotEmpty
+                      ? 'يفتح محادثة ${st.customer.phone} مباشرة'
+                      : 'سيُطلب منك إدخال أو اختيار رقم العميل',
+                ),
+                onTap: () {
                   Navigator.pop(ctx);
-                  await _runShare(() => ExportService.shareStatementText(
-                        st,
-                        bakeryName: settings.bakeryName,
-                        currency: settings.currency,
-                        periodLabel: periodLabel,
-                      ));
+                  _sendTextToWhatsApp(st, periodLabel);
+                },
+              ),
+              ListTile(
+                leading: const CircleAvatar(
+                  backgroundColor: Color(0xFF128C7E),
+                  foregroundColor: Colors.white,
+                  child: Icon(Icons.receipt_long_rounded),
+                ),
+                title: const Text('إرسال الإيصال كصورة لواتساب العميل',
+                    style: TextStyle(fontWeight: FontWeight.w700)),
+                subtitle: const Text('بطاقة إيصال مفصلة جاهزة للإرسال'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _sendImageToWhatsApp(st, periodLabel);
+                },
+              ),
+              ListTile(
+                leading: const CircleAvatar(
+                  child: Icon(Icons.visibility_rounded),
+                ),
+                title: const Text('معاينة الإيصال قبل الإرسال',
+                    style: TextStyle(fontWeight: FontWeight.w700)),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _showReceiptPreview(st, periodLabel);
                 },
               ),
               ListTile(
@@ -151,17 +305,17 @@ class _CustomerStatementScreenState
               ),
               ListTile(
                 leading: const CircleAvatar(
-                  child: Icon(Icons.image_rounded),
+                  child: Icon(Icons.share_rounded),
                 ),
-                title: const Text('مشاركة كصورة (PNG)',
+                title: const Text('مشاركة عبر تطبيق آخر',
                     style: TextStyle(fontWeight: FontWeight.w700)),
-                subtitle: const Text('صورة ملخص أنيقة سهلة الإرسال'),
                 onTap: () async {
                   Navigator.pop(ctx);
-                  await _runShare(() => ExportService.shareWidgetAsImage(
-                        _receiptKey,
-                        fileName: 'statement_${st.customer.id}',
-                        title: 'كشف حساب ${st.customer.name}',
+                  await _runShare(() => ExportService.shareStatementText(
+                        st,
+                        bakeryName: settings.bakeryName,
+                        currency: settings.currency,
+                        periodLabel: periodLabel,
                       ));
                 },
               ),
@@ -238,6 +392,13 @@ class _CustomerStatementScreenState
             title: Text(c.name),
             actions: [
               IconButton(
+                tooltip: 'إرسال الإيصال لواتساب العميل',
+                icon: const Icon(Icons.chat_rounded, color: Color(0xFF1B8A4E)),
+                onPressed: _sharing
+                    ? null
+                    : () => _showReceiptPreview(st, range.label),
+              ),
+              IconButton(
                 tooltip: 'تعديل العميل',
                 icon: const Icon(Icons.edit_rounded),
                 onPressed: () => showCustomerFormSheet(context, existing: c),
@@ -256,22 +417,38 @@ class _CustomerStatementScreenState
               ),
             ],
           ),
-          body: ListView(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
+          body: Stack(
             children: [
-              // Capturable summary card for Image sharing
-              RepaintBoundary(
-                key: _receiptKey,
-                child: Container(
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: theme.cardTheme.color ?? theme.colorScheme.surface,
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(
-                      color: theme.colorScheme.secondary.withValues(alpha: 0.45),
+              // Hidden off-screen painted receipt card used for high-res PNG capture
+              Positioned(
+                left: -5000,
+                top: 0,
+                child: RepaintBoundary(
+                  key: _receiptKey,
+                  child: SizedBox(
+                    width: 400,
+                    child: CustomerReceiptCard(
+                      st: st,
+                      bakeryName: settings.bakeryName,
+                      currency: currency,
+                      periodLabel: range.label,
                     ),
                   ),
-                  child: Column(
+                ),
+              ),
+              ListView(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 28),
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      color: theme.cardTheme.color ?? theme.colorScheme.surface,
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(
+                        color: theme.colorScheme.secondary.withValues(alpha: 0.45),
+                      ),
+                    ),
+                    child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Row(
@@ -339,7 +516,6 @@ class _CustomerStatementScreenState
                     ],
                   ),
                 ),
-              ),
               const SizedBox(height: 12),
 
               // Quick action buttons for this customer
@@ -579,6 +755,8 @@ class _CustomerStatementScreenState
                     );
                   }
                 }),
+            ],
+          ),
             ],
           ),
         );

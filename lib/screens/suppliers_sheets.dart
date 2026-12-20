@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/models.dart';
 import '../providers/app_providers.dart';
+import '../services/whatsapp_service.dart';
 import '../utils/formatters.dart';
 import '../utils/theme.dart';
 
@@ -77,6 +78,27 @@ class _SupplierFormSheetState extends ConsumerState<_SupplierFormSheet> {
     _phoneCtrl.dispose();
     _notesCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _pickContact() async {
+    try {
+      final picked = await WhatsAppService.pickContact();
+      if (picked == null || !mounted) return;
+      setState(() {
+        if (picked.phone.isNotEmpty) {
+          _phoneCtrl.text = picked.phone;
+        }
+        if (picked.name.isNotEmpty) {
+          _nameCtrl.text = picked.name;
+        }
+      });
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('تعذّر فتح جهات الاتصال: $e')),
+        );
+      }
+    }
   }
 
   Future<void> _save() async {
@@ -169,9 +191,26 @@ class _SupplierFormSheetState extends ConsumerState<_SupplierFormSheet> {
                 controller: _phoneCtrl,
                 keyboardType: TextInputType.phone,
                 textInputAction: TextInputAction.next,
-                decoration: const InputDecoration(
-                  labelText: 'رقم التليفون (اختياري)',
-                  prefixIcon: Icon(Icons.phone_rounded),
+                decoration: InputDecoration(
+                  labelText: 'رقم التليفون / واتساب (اختياري)',
+                  hintText: '01xxxxxxxxx',
+                  prefixIcon: const Icon(Icons.phone_rounded),
+                  suffixIcon: IconButton(
+                    tooltip: 'اختيار من جهات الاتصال',
+                    icon: const Icon(Icons.contacts_rounded),
+                    onPressed: _pickContact,
+                  ),
+                ),
+              ),
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton.icon(
+                  onPressed: _pickContact,
+                  icon: const Icon(Icons.contact_phone_rounded, size: 18),
+                  label: const Text(
+                    'اختيار من أرقام الهاتف (يملأ الاسم والرقم تلقائياً)',
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                  ),
                 ),
               ),
               const SizedBox(height: 12),

@@ -4,9 +4,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/models.dart';
 import '../providers/app_providers.dart';
 import '../services/export_service.dart';
+import '../services/whatsapp_service.dart';
 import '../utils/formatters.dart';
 import '../utils/theme.dart';
 import '../widgets/common_widgets.dart';
+import '../widgets/receipt_card.dart';
 import 'suppliers_sheets.dart';
 
 enum _SupPeriodFilter { all, today, week, month, custom }
@@ -83,6 +85,43 @@ class _SupplierStatementScreenState
     }
   }
 
+  Future<void> _sendToSupplierWhatsApp(
+    SupplierStatementData st,
+    String label,
+  ) async {
+    final s = st.supplier;
+    String? phone = (s.phone ?? '').trim();
+    if (phone.isEmpty) {
+      final entered = await promptPhoneForWhatsApp(
+        context,
+        title: 'إضافة رقم واتساب لـ ${s.name}',
+      );
+      if (entered == null || entered.trim().isEmpty) return;
+      phone = entered.trim();
+      await ref.read(dbProvider).updateSupplier(s.copyWith(phone: phone));
+      ref.read(dataVersionProvider.notifier).bump();
+    }
+    final settings = ref.read(settingsProvider);
+    final msg = WhatsAppService.buildSupplierReceipt(
+      st: st,
+      bakeryName: settings.bakeryName,
+      currency: settings.currency,
+      periodLabel: label,
+    );
+    setState(() => _sharing = true);
+    try {
+      await WhatsAppService.openChat(phone: phone, message: msg);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('تعذّر فتح واتساب: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _sharing = false);
+    }
+  }
+
   Future<void> _shareSheet(SupplierStatementData st, String label) async {
     final settings = ref.read(settingsProvider);
     await showModalBottomSheet<void>(
@@ -97,27 +136,26 @@ class _SupplierStatementScreenState
             mainAxisSize: MainAxisSize.min,
             children: [
               const Text(
-                'مشاركة كشف الحساب',
+                'مشاركة إيصال الحساب',
                 style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
               ),
               const SizedBox(height: 10),
               ListTile(
-                leading: const CircleAvatar(child: Icon(Icons.chat_rounded)),
-                title: const Text('مشاركة كنص (واتساب)',
+                leading: const CircleAvatar(
+                  backgroundColor: Color(0xFF1B8A4E),
+                  foregroundColor: Colors.white,
+                  child: Icon(Icons.chat_rounded),
+                ),
+                title: const Text('إرسال الإيصال لواتساب المورد (مباشرة)',
                     style: TextStyle(fontWeight: FontWeight.w700)),
-                onTap: () async {
+                subtitle: Text(
+                  (st.supplier.phone ?? '').isNotEmpty
+                      ? 'يفتح محادثة ${st.supplier.phone}'
+                      : 'سيُطلب منك إدخال أو اختيار الرقم',
+                ),
+                onTap: () {
                   Navigator.pop(ctx);
-                  setState(() => _sharing = true);
-                  try {
-                    await ExportService.shareSupplierStatementText(
-                      st,
-                      bakeryName: settings.bakeryName,
-                      currency: settings.currency,
-                      periodLabel: label,
-                    );
-                  } finally {
-                    if (mounted) setState(() => _sharing = false);
-                  }
+                  _sendToSupplierWhatsApp(st, label);
                 },
               ),
               ListTile(
@@ -130,6 +168,25 @@ class _SupplierStatementScreenState
                   setState(() => _sharing = true);
                   try {
                     await ExportService.shareSupplierStatementPdf(
+                      st,
+                      bakeryName: settings.bakeryName,
+                      currency: settings.currency,
+                      periodLabel: label,
+                    );
+                  } finally {
+                    if (mounted) setState(() => _sharing = false);
+                  }
+                },
+              ),
+              ListTile(
+                leading: const CircleAvatar(child: Icon(Icons.share_rounded)),
+                title: const Text('مشاركة عبر تطبيق آخر',
+                    style: TextStyle(fontWeight: FontWeight.w700)),
+                onTap: () async {
+                  Navigator.pop(ctx);
+                  setState(() => _sharing = true);
+                  try {
+                    await ExportService.shareSupplierStatementText(
                       st,
                       bakeryName: settings.bakeryName,
                       currency: settings.currency,
@@ -198,6 +255,13 @@ class _SupplierStatementScreenState
           appBar: AppBar(
             title: Text(s.name),
             actions: [
+              IconButton(
+                tooltip: 'إرسال الإيصال على واتساب',
+                icon: const Icon(Icons.chat_rounded, color: Color(0xFF1B8A4E)),
+                onPressed: _sharing
+                    ? null
+                    : () => _sendToSupplierWhatsApp(st, range.label),
+              ),
               IconButton(
                 tooltip: 'تعديل الحساب',
                 icon: const Icon(Icons.edit_rounded),

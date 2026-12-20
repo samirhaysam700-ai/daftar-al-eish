@@ -1,5 +1,6 @@
 import 'package:daftar_al_eish/models/models.dart';
 import 'package:daftar_al_eish/services/update_service.dart';
+import 'package:daftar_al_eish/services/whatsapp_service.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -48,6 +49,17 @@ void main() {
       expect(UpdateService.isNewerVersion('2.0.0', '1.9.9'), isTrue);
       expect(UpdateService.isNewerVersion('1.0.0', '1.0.0'), isFalse);
       expect(UpdateService.isNewerVersion('1.0.0', '1.0.1'), isFalse);
+    });
+  });
+
+  group('WhatsAppService phone normalization', () {
+    test('normalizes Egyptian and Arabic-Indic numbers cleanly', () {
+      expect(WhatsAppService.normalizePhone('01012345678'), '201012345678');
+      expect(WhatsAppService.normalizePhone('010 1234-5678'), '201012345678');
+      expect(WhatsAppService.normalizePhone('٠١١٩٨٧٦٥٤٣٢'), '201198765432');
+      expect(WhatsAppService.normalizePhone('+20 12 3456 7890'), '201234567890');
+      expect(WhatsAppService.normalizePhone('00966501234567'), '966501234567');
+      expect(WhatsAppService.normalizePhone('1555512345'), '201555512345');
     });
   });
 }

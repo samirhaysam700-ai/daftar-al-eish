@@ -96,15 +96,14 @@ class ExportService {
 
   // ==================== IMAGE STATEMENT ====================
 
-  static Future<void> shareWidgetAsImage(
+  static Future<File> captureWidgetToPngFile(
     GlobalKey boundaryKey, {
     required String fileName,
-    required String title,
   }) async {
     final boundary =
         boundaryKey.currentContext?.findRenderObject() as RenderRepaintBoundary?;
     if (boundary == null) {
-      throw Exception('تعذّر تجهيز صورة كشف الحساب');
+      throw Exception('تعذّر تجهيز صورة الإيصال');
     }
     final image = await boundary.toImage(pixelRatio: 2.5);
     final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
@@ -112,10 +111,22 @@ class ExportService {
       throw Exception('تعذّر تحويل الصورة');
     }
     final bytes = byteData.buffer.asUint8List();
-    final dir = await getTemporaryDirectory();
-    final file = File(p.join(dir.path, '$fileName.png'));
+    final cacheDir = await getApplicationCacheDirectory();
+    final receiptsDir = Directory(p.join(cacheDir.path, 'receipts'));
+    if (!await receiptsDir.exists()) {
+      await receiptsDir.create(recursive: true);
+    }
+    final file = File(p.join(receiptsDir.path, '$fileName.png'));
     await file.writeAsBytes(bytes, flush: true);
+    return file;
+  }
 
+  static Future<void> shareWidgetAsImage(
+    GlobalKey boundaryKey, {
+    required String fileName,
+    required String title,
+  }) async {
+    final file = await captureWidgetToPngFile(boundaryKey, fileName: fileName);
     await SharePlus.instance.share(
       ShareParams(
         files: [XFile(file.path)],
